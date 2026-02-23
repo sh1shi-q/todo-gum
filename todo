@@ -1,0 +1,474 @@
+#!/bin/bash
+# todo - A dailty task manager with both CLI and TUI models.
+# Author: sh1shi
+# Version: 0.1 
+# Dependancies: gum (install with brew install gum or go install github.com/charmbracelet/gum@latest)
+
+set -euo pipefail
+
+TODO_DIR="${TODO_DIR:-$HOME/.todo}"
+ARCHIVE_DIR="$TODO_DIR/archive"
+mkdir -p "$TODO_DIR" "$ARCHIVE_DIR"
+
+C_PRIMARY=212
+C_SUCCESS=42
+C_ERROR=196
+C_WARNING=220
+C_MUTED=240
+C_ACCENT=99
+
+get_file() {
+    local date="${1:-$(date +%F)}"
+    echo "$TODO_DIR/${date}.txt"
+}
+
+msg() {
+    local type="$1"; shift
+    case "$type" in
+        header)  gum style --border rounded --padding "1 2" --foreground "$C_PRIMARY" --bold "$*" ;;
+        success) gum style --foreground "$C_SUCCESS" "✓ $*" ;;
+        error)   gum style --foreground "$C_ERROR"   "✗ $*" ;;
+        warning) gum style --foreground "$C_WARNING" "⚠ $*" ;;
+        info)    gum style --foreground "$C_ACCENT"  "$*" ;;
+    esac
+}
+
+# ────────────────────────────────────────────────
+# CLI Commands
+# ────────────────────────────────────────────────
+
+cmd_add() {
+    if [[ $# -eq 0 ]]; then
+        msg error "Usage: todo add <text> [more...]"
+        exit 1
+    fi
+    local file="$(get_file)"
+    local count=0
+    for task in "$@"; do
+        echo "[ ] $task" >> "$file"
+        ((count++))
+    done
+    msg success "Added $count task(s)"
+}
+
+cmd_list() {
+    local date="${1:-$(date +%F)}"
+    local file="$(get_file "$date")"
+    if [[ ! -s "$file" ]]; then
+        msg warning "No tasks for $date"
+        return 0
+    fi
+    msg header "Tasks for $date"
+    awk '{printf "%2d │ %s\n", NR, $0}' "$file"
+    echo
+}
+
+cmd_done() {
+    if [[ -z "${1:-}" || ! "$1" =~ ^[0-9]+$ ]]; then
+        msg error "Usage: todo done <number>"
+        exit 1
+    fi
+    local file="$(get_file)"
+    if [[ ! -s "$file" ]]; then
+        msg error "No tasks today"
+        exit 1
+    fi
+    if sed -i.bak "${1}s/^\[ \]/[✓]/" "$file" 2>/dev/null; then
+        rm -f "$file.bak"
+        msg success "Task $1 marked done"
+    else
+        rm -f "$file.bak" 2>/dev/null
+        msg error "Task $1 not found"
+        exit 1
+    fi
+}
+
+cmd_undone() {
+    if [[ -z "${1:-}" || ! "$1" =~ ^[0-9]+$ ]]; then
+        msg error "Usage: todo undone <number>"
+        exit 1
+    fi
+    local file="$(get_file)"
+    if [[ ! -s "$file" ]]; then
+        msg error "No tasks today"
+        exit 1
+    fi
+    if sed -i.bak "${1}s/^\[✓\]/[ ]/" "$file" 2>/dev/null; then
+        rm -f "$file.bak"
+        msg success "Task $1 reopened"
+    else
+        rm -f "$file.bak" 2>/dev/null
+        msg error "Task $1 not found"
+        exit 1
+    fi
+}
+
+cmd_delete() {
+    if [[ -z "${1:-}" || ! "$1" =~ ^[0-9]+$ ]]; then
+        msg error "Usage: todo delete <number>"
+        exit 1
+    fi
+    local file="$(get_file)"
+    if [[ ! -s "$file" ]]; then
+        msg error "No tasks today"
+        exit 1
+    fi
+    if sed -i.bak "${1}d" "$file" 2>/dev/null; then
+        rm -f "$file.bak"
+        msg success "Task $1 deleted"
+    else
+        rm -f "$file.bak" 2>/dev/null
+        msg error "Task $1 not found"
+        exit 1
+    fi
+}
+
+cmd_edit() {
+    if [[ -z "${1:-}" || ! "$1" =~ ^[0-9]+$ ]]; then
+        msg error "Usage: todo edit <number>"
+        exit 1
+    fi
+    local file="$(get_file)"
+    if [[ ! -s "$file" ]]; then
+        msg error "No tasks today"
+        exit 1
+    fi
+    local old_text
+    old_text=$(sed -n "${1}p" "$file" | sed 's/^\[[✓ ]\][[:space:]]*//')
+    if [[ -z "$old_text" ]]; then
+        msg error "Task $1 not found"
+        exit 1
+    fi
+    local new_text
+    new_text=$(gum input --value "$old_text" --width 80 --prompt "Edit: ")
+    if [[ -n "$new_text" ]]; then
+        local status
+        status=$(sed -n "${1}p" "$file" | grep -o '^\[[✓ ]\]')
+        sed -i.bak "${1}s/.*/${status} ${new_text}/" "$file" && rm -f "$file.bak"
+        msg success "Task $1 updated"
+    fi
+}
+
+cmd_stats() {
+    local total=0 done=0 days=0
+    for f in "$TODO_DIR"/*.txt; do
+        [[ -s "$f" ]] || continue
+        ((days++))
+        local f_done=$(grep -c '^\[✓\]' "$f" 2>/dev/null || echo 0)
+        f_done=${f_done:-0}
+        local f_total=$(wc -l < "$f")
+        ((done += f_done))
+        ((total += f_total))
+    done
+    if (( total == 0 )); then
+        msg info "No tasks recorded yet"
+        return 0
+    fi
+    local rate=$(( done * 100 / total ))
+    msg header "Statistics"
+    printf " %-18s %s\n" "Total tasks:" "$total"
+    printf " %-18s %s\n" "Completed:"   "$(gum style --foreground "$C_SUCCESS" "$done")"
+    printf " %-18s %s\n" "Pending:"     "$(gum style --foreground "$C_WARNING" "$((total-done))")"
+    printf " %-18s %s\n" "Days tracked:" "$days"
+    printf " %-18s %s\n" "Success rate:" "$(gum style --foreground "$C_PRIMARY" --bold "${rate}%")"
+}
+
+show_help() {
+    cat << 'EOF'
+Daily Todo - Pretty terminal task manager
+
+Usage:
+  todo                        Launch TUI
+  todo add "Task one" "Task two"     Add one or more tasks
+  todo list                   Show today's tasks
+  todo list YYYY-MM-DD        Show tasks for specific date
+  todo done N                 Mark task N done
+  todo undone N               Reopen task N
+  todo delete N               Delete task N
+  todo edit N                 Edit task N
+  todo stats                  Show overall statistics
+  todo help                   This help
+
+More coming: search, archive, cleanup...
+EOF
+}
+
+# ────────────────────────────────────────────────
+# Interactive TUI
+# ────────────────────────────────────────────────
+
+interactive() {
+    local current_date="$(date +%F)"
+    local file="$(get_file "$current_date")"
+    touch "$file"
+
+    while true; do
+        gum style \
+            --border double \
+            --border-foreground "$C_PRIMARY" \
+            --align center \
+            --width 60 \
+            --padding "1 2" \
+            --margin "1 0" \
+            "$(gum style --foreground "$C_PRIMARY" --bold '✦ DAILY TODO ✦')" \
+            "$(date -d "$current_date" '+%A, %B %d, %Y')"
+
+        echo
+
+        if [[ -s "$file" ]]; then
+            local total
+            total=$(wc -l < "$file")
+            local done_count
+            done_count=$(grep -c '^\[✓\]' "$file" 2>/dev/null)
+            done_count=${done_count:-0}
+
+            local percent=0
+            local bar_width=40
+            local filled_blocks=0
+
+            if (( total > 0 )); then
+                percent=$(( done_count * 100 / total ))
+                filled_blocks=$(( done_count * bar_width / total ))
+            fi
+
+            gum style --foreground "$C_MUTED" \
+                "Progress: ${done_count}/${total}   •   ${percent}%"
+
+            local bar_filled=""
+            if (( filled_blocks > 0 )); then
+                bar_filled=$(printf '█%.0s' $(seq 1 "$filled_blocks" 2>/dev/null || true))
+            fi
+
+            local bar_empty
+            bar_empty=$(printf ' %.0s' $(seq 1 $((bar_width - filled_blocks)) 2>/dev/null || true))
+
+            gum style --foreground "$C_SUCCESS" --background "$C_MUTED" "${bar_filled}${bar_empty}"
+            echo
+
+            awk '
+                BEGIN { green="\033[32m"; reset="\033[0m" }
+                $0 ~ /^\[✓\]/ { printf "%s%2d │ %s%s\n", green, NR, $0, reset; next }
+                { printf "%2d │ %s\n", NR, $0 }
+            ' "$file"
+        else
+            gum style --foreground "$C_MUTED" --italic "No tasks yet for today."
+            gum style --foreground "$C_MUTED" --italic "Add some tasks to get started"
+        fi
+
+        echo
+        gum style --foreground "$C_MUTED" "$(printf '─%.0s' {1..60})"
+        echo
+
+        gum style --foreground "$C_MUTED" --italic --align center \
+            "↑↓ / jk to move • Enter to select • type first letter to jump"
+
+        echo
+
+        local choice
+        choice=$(gum choose \
+            --cursor "➜ " \
+            --cursor.foreground="$C_PRIMARY" \
+            --selected.foreground="$C_PRIMARY" \
+            --height 10 \
+            "Add task(s)" \
+            "Manage tasks" \
+            "Carry forward" \
+            "Change date" \
+            "Statistics" \
+            "Archive completed" \
+            "Search" \
+            "Cleanup empty files" \
+            "Exit")
+
+        case "$choice" in
+            "Add task(s)")
+                echo
+                while true; do
+                    local task
+                    task=$(gum input --placeholder "What needs to be done? (empty to finish)" --width 60 --prompt "➜ ")
+                    if [[ -z "$task" ]]; then
+                        break
+                    fi
+                    echo "[ ] $task" >> "$file"
+                    msg success "Added: $task"
+                done
+                sleep 0.6
+                ;;
+
+            "Manage tasks")
+                if [[ ! -s "$file" ]]; then
+                    msg warning "No tasks to manage"
+                    sleep 1
+                    continue
+                fi
+
+                local sel
+                sel=$(awk '{printf "%2d │ %s\n", NR, $0}' "$file" \
+                    | gum choose --limit 1 \
+                        --header "Select task" --header.foreground "$C_PRIMARY" \
+                        --cursor "➜ " --cursor.foreground="$C_PRIMARY" \
+                        --selected.foreground="$C_PRIMARY" --height 15)
+
+                [[ -z "$sel" ]] && continue
+
+                local num="${sel%% │*}"
+
+                local action
+                action=$(gum choose \
+                    --header "Action" --header.foreground "$C_PRIMARY" \
+                    --cursor "➜ " --cursor.foreground="$C_PRIMARY" \
+                    --selected.foreground="$C_PRIMARY" \
+                    "✓ Complete" "↻ Reopen" "✎ Edit" "✗ Delete" "← Back")
+
+                case "$action" in
+                    "✓ Complete")
+                        sed -i.bak "${num}s/^\[ \]/[✓]/" "$file" && rm -f "$file.bak"
+                        msg success "Task completed"
+                        sleep 0.4
+                        ;;
+                    "↻ Reopen")
+                        sed -i.bak "${num}s/^\[✓\]/[ ]/" "$file" && rm -f "$file.bak"
+                        msg success "Task reopened"
+                        sleep 0.4
+                        ;;
+                    "✎ Edit")
+                        local old_text
+                        old_text=$(sed -n "${num}p" "$file" | sed 's/^\[[✓ ]\][[:space:]]*//')
+                        local new_text
+                        new_text=$(gum input --value "$old_text" --width 80 --prompt "Edit: ")
+                        if [[ -n "$new_text" ]]; then
+                            local status
+                            status=$(sed -n "${num}p" "$file" | grep -o '^\[[✓ ]\]')
+                            sed -i.bak "${num}s/.*/${status} ${new_text}/" "$file" && rm -f "$file.bak"
+                            msg success "Task updated"
+                        fi
+                        sleep 0.4
+                        ;;
+                    "✗ Delete")
+                        sed -i.bak "${num}d" "$file" && rm -f "$file.bak"
+                        msg success "Task deleted"
+                        sleep 0.4
+                        ;;
+                    "← Back")
+                        sleep 0.3
+                        ;;
+                esac
+                ;;
+
+            "Carry forward")
+                local tomorrow=$(date -d "$current_date + 1 day" +%F)
+                local tomorrow_file=$(get_file "$tomorrow")
+                local count=$(grep -c '^\[ \]' "$file" 2>/dev/null || echo 0)
+                if (( count > 0 )); then
+                    grep '^\[ \]' "$file" >> "$tomorrow_file"
+                    msg success "Carried $count unfinished task(s) to $tomorrow"
+                else
+                    msg info "Nothing to carry forward"
+                fi
+                sleep 1.2
+                ;;
+
+            "Change date")
+                local dates=($(ls -1 "$TODO_DIR"/*.txt 2>/dev/null | xargs -n1 basename .txt | sort -r))
+                if [[ ${#dates[@]} -eq 0 ]]; then
+                    msg warning "No previous days found"
+                    sleep 1
+                    continue
+                fi
+                local sel
+                sel=$(printf '%s\n' "${dates[@]}" | gum filter \
+                    --placeholder "Select or search date…" \
+                    --prompt "➜ " --prompt.foreground "$C_PRIMARY" \
+                    --height 15)
+                if [[ -n "$sel" ]]; then
+                    current_date="$sel"
+                    file=$(get_file "$current_date")
+                fi
+                ;;
+
+            "Statistics")
+                clear
+                cmd_stats
+                gum input --placeholder "Press Enter to continue…" >/dev/null
+                ;;
+
+            "Archive completed")
+                local count=$(grep -c '^\[✓\]' "$file" 2>/dev/null || echo 0)
+                if (( count == 0 )); then
+                    msg info "No completed tasks"
+                else
+                    local arch="$ARCHIVE_DIR/$(date +%Y-%m).txt"
+                    grep '^\[✓\]' "$file" >> "$arch"
+                    sed -i.bak '/^\[✓\]/d' "$file" && rm -f "$file.bak"
+                    msg success "Archived $count task(s)"
+                fi
+                sleep 1
+                ;;
+
+            "Search")
+                local query
+                query=$(gum input --placeholder "Search all days…" --width 60 --prompt "🔍 ")
+                if [[ -n "$query" ]]; then
+                    clear
+                    local found=0
+                    for f in "$TODO_DIR"/*.txt; do
+                        [[ -f "$f" ]] || continue
+                        if grep -iq -- "$query" "$f"; then
+                            local d=$(basename "$f" .txt)
+                            msg info "📅 $d"
+                            grep -in -- "$query" "$f" | awk -F: -v q="$query" \
+                                '{gsub(q, "\033[43m&\033[0m", $2); printf " %2d │ %s\n", $1, $2}'
+                            echo
+                            ((found++))
+                        fi
+                    done
+                    (( found == 0 )) && msg warning "No matches found"
+                    gum input --placeholder "Press Enter…" >/dev/null
+                fi
+                ;;
+
+            "Cleanup empty files")
+                local count=0
+                for f in "$TODO_DIR"/*.txt; do
+                    [[ -f "$f" && ! -s "$f" ]] || continue
+                    rm -f "$f"
+                    ((count++))
+                done
+                msg success "Removed $count empty file(s)"
+                sleep 1
+                ;;
+
+            "Exit")
+                clear
+                msg header "Goodbye! Have a productive day 🩷"
+                exit 0
+                ;;
+        esac
+    done
+}
+
+# ────────────────────────────────────────────────
+# Entry point
+# ────────────────────────────────────────────────
+
+if [[ $# -eq 0 ]]; then
+    interactive
+    exit 0
+fi
+
+case "$1" in
+    add)        shift; cmd_add "$@" ;;
+    list|ls)    shift; cmd_list "$@" ;;
+    done)       shift; cmd_done "$1" ;;
+    undone)     shift; cmd_undone "$1" ;;
+    delete|rm|del) shift; cmd_delete "$1" ;;
+    edit)       shift; cmd_edit "$1" ;;
+    stats)      cmd_stats ;;
+    help|--help|-h) show_help ;;
+    *)
+        msg error "Unknown command: $1"
+        echo
+        show_help
+        exit 1
+        ;;
+esac
